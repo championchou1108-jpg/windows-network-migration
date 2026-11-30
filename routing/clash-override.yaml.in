@@ -1,0 +1,34 @@
+find-process-mode: strict
+proxy-groups:
+  - name: 统一代理
+    type: select
+    include-all: true
+    exclude-type: Direct|Reject|RejectDrop|Pass|Compatible
+    exclude-filter: (?i)剩余|到期|流量|官网|重置|traffic|expire|reset
+    empty-fallback: REJECT
+    lazy: true
+dns!:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: redir-host
+  use-hosts: false
+  use-system-hosts: true
+  default-nameserver:
+    - __DNS_PRIMARY__
+  nameserver:
+    - __DNS_PRIMARY__
+  proxy-server-nameserver:
+    - __DNS_PRIMARY__
+rule-providers!: {}
+sub-rules!: {}
+rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  - MATCH,统一代理
+hosts!: {}

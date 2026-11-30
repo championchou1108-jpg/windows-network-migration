@@ -1,0 +1,8 @@
+/generated/
+/out/
+*.exe
+*.log
+*.zip
+*.pbprofile
+*.reg
+.env*
