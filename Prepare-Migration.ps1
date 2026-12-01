@@ -5,12 +5,15 @@ param(
     [string]$BitBrowserDirectory,
     [string]$DeepSeekDirectory,
     [switch]$EnableCodex,
+    [switch]$DisableCodex,
     [switch]$DisableBitBrowser,
     [switch]$DisableDeepSeek,
     [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
+if ($EnableCodex -and $DisableCodex) { throw 'Choose either -EnableCodex or -DisableCodex.' }
+$proxyCodex = !$DisableCodex -and (!$PSBoundParameters.ContainsKey('EnableCodex') -or $EnableCodex.IsPresent)
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'generated' }
 if (!$DisableBitBrowser -and !$BitBrowserDirectory) { throw 'Supply -BitBrowserDirectory or -DisableBitBrowser.' }
 if (!$DisableDeepSeek -and !$DeepSeekDirectory) { throw 'Supply -DeepSeekDirectory or -DisableDeepSeek.' }
@@ -46,10 +49,11 @@ function New-ProcessRule([string]$ProcessName, [bool]$Enabled, [string]$Action =
 
 $rules = @(
     New-ProcessRule '*' $true 'DIRECT' '127.0.0.0/8;192.168.0.0/16;10.0.0.0/8;172.16.0.0/12'
-    New-ProcessRule (Join-Path $env:ProgramFiles 'WindowsApps\OpenAI.Codex_*\app\ChatGPT.exe') $EnableCodex.IsPresent
-    New-ProcessRule (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin\*\codex.exe') $EnableCodex.IsPresent
-    New-ProcessRule (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\runtimes\*\bin\*.exe') $EnableCodex.IsPresent
-    New-ProcessRule (Join-Path $env:USERPROFILE '.cache\codex-runtimes\*\*.exe') $EnableCodex.IsPresent
+    New-ProcessRule (Join-Path $env:ProgramFiles 'WindowsApps\OpenAI.Codex_*\app\ChatGPT.exe') $proxyCodex
+    New-ProcessRule (Join-Path $env:ProgramFiles 'WindowsApps\OpenAI.Codex_*\app\resources\codex*.exe') $proxyCodex
+    New-ProcessRule (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin\*\codex*.exe') $proxyCodex
+    New-ProcessRule (Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\runtimes\*\bin\*.exe') $proxyCodex
+    New-ProcessRule (Join-Path $env:USERPROFILE '.cache\codex-runtimes\*\*.exe') $proxyCodex
     if ($bitRoot) { New-ProcessRule (Join-Path $bitRoot '*.exe') (!$DisableBitBrowser) }
     New-ProcessRule (Join-Path $env:APPDATA 'BitBrowser\*.exe') (!$DisableBitBrowser)
     if ($dshRoot) {

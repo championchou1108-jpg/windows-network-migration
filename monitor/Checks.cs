@@ -134,6 +134,120 @@ namespace OpenAIProxyMonitor
                 Check(passed, "the details window updates the live and completed initial table",
                     live && list.VirtualListSize == 3 && list.Items[0].SubItems[3].Text == "240 ms");
             }
+            var modelReader = new ErrorReader();
+            var routes = new Dictionary<string, ModelRoute>();
+            const string thread = "01a22b00-0000-7000-8000-000000000001";
+            const string turn = "01a22b00-0001-7000-8000-000000000001";
+            const string nextTurn = "01a22b00-0002-7000-8000-000000000001";
+            string spans = "turn{turn.id=\"" + turn + "\"}:run_sampling_request{model=gpt-6.2-astra}:";
+            string nextSpans = spans.Replace(turn, nextTurn);
+            const string response = " Request completed method=POST url=https://chatgpt.com/backend-api/codex/responses status=200 OK headers=";
+            modelReader.ApplyModelLog(routes, baseline, thread, "feedback_tags", spans + " model=\"gpt-6.2-astra\"");
+            modelReader.ApplyModelLog(routes, baseline, thread, "codex_http_client::client", spans + response + "{\"server\":\"cloudflare\"}");
+            Check(passed, "a 200 and local request model leave the served route unconfirmed",
+                routes[thread].Requested == "gpt-6.2-astra" && routes[thread].Reported == null);
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(1), thread, "codex_http_client::client", spans + response + "{\"openai-model\":\"gpt-6.2-sol\"}");
+            Check(passed, "an explicit response header records a different server model",
+                routes[thread].Reported == "gpt-6.2-sol" && routes[thread].Changed && routes[thread].Evidence == "HTTP 响应头");
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(2), thread, "feedback_tags", spans + " model=\"gpt-6.2-astra\"");
+            Check(passed, "a new request does not inherit the earlier response header", routes[thread].Reported == null);
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(3), thread, "codex_core::responses_retry",
+                spans + " stream disconnected - retrying sampling request (1/5)... sampling_error=Selected model is at capacity");
+            Check(passed, "capacity waits appear as model retries and stay out of network incidents",
+                routes[thread].CapacityRetry && NodeFault.FromCodex(baseline, "stream disconnected: Selected model is at capacity", thread) == null);
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(4), thread, "codex_http_client::client", nextSpans + response + "{\"server\":\"cloudflare\"}");
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(5), thread, "codex_api::sse::responses",
+                spans + " SSE event: {\"type\":\"response.metadata\",\"headers\":{\"openai-model\":\"late-old-model\"}}");
+            Check(passed, "late events from an older turn cannot change the new turn",
+                routes[thread].TurnId == nextTurn && !routes[thread].CapacityRetry && routes[thread].Reported == null);
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(6), thread, "codex_api::sse::responses",
+                nextSpans + " SSE event: {\"type\":\"response.metadata\",\"response\":{\"headers\":{\"x-openai-model\":[\"gpt-6.2-astra\"]}},\"headers\":{\"openai-model\":\"other\"}}");
+            Check(passed, "Responses stream metadata follows the server header precedence",
+                routes[thread].Reported == "gpt-6.2-astra" && !routes[thread].Changed);
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(7), thread, "codex_app_server::outgoing",
+                nextSpans + " notification={\"method\":\"model/rerouted\",\"params\":{\"threadId\":\"" + thread +
+                "\",\"turnId\":\"" + nextTurn + "\",\"toModel\":\"gpt-6.2-sol\"}}");
+            Check(passed, "a structured reroute for the same thread and turn is shown",
+                routes[thread].Reported == "gpt-6.2-sol" && routes[thread].Evidence == "Codex 重路由通知");
+            using (var modelView = new ModelRouteDetails())
+            {
+                modelView.UpdateRoutes(true, new[] { routes[thread] });
+                var grid = modelView.Controls.OfType<System.Windows.Forms.DataGridView>().Single();
+                Check(passed, "the details distinguish requested and server-reported models",
+                    grid.Rows[0].Cells[2].Value.ToString() == "gpt-6.2-astra" && grid.Rows[0].Cells[3].Value.ToString().Contains("与请求不同"));
+            }
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(8), thread, "codex_http_client::client",
+                nextSpans + response + "{\"x-codex-safety-buffering-faster-model\":\"gpt-6-luna\"}");
+            Check(passed, "a safety buffering header and HTTP 200 do not confirm the served model", routes[thread].Reported == null);
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(9), thread, "codex_core::session::turn",
+                nextSpans + " server reported model gpt-6.2-astra (matches requested model)");
+            Check(passed, "native receipt confirms the server served the requested model",
+                routes[thread].Reported == "gpt-6.2-astra" && !routes[thread].Changed && routes[thread].Evidence == "Codex 原生模型确认日志");
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(10), thread, "codex_core::session",
+                "turn{turn.id=\"" + nextTurn + "\"}: server reported model gpt-6.2-sol while requested model was gpt-6.2-astra");
+            Check(passed, "native mismatch receipt shows both models without HTTP metadata",
+                routes[thread].Reported == "gpt-6.2-sol" && routes[thread].Requested == "gpt-6.2-astra" && routes[thread].Changed);
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(11), thread, "codex_http_client::client",
+                nextSpans + response + "{\"server\":\"cloudflare\"}");
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(12), thread, "codex_api::sse::responses",
+                nextSpans + " SSE event: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-6.2-sol\"}}");
+            Check(passed, "the response body model is recorded separately from explicit route evidence",
+                routes[thread].ResponseBodyModel == "gpt-6.2-sol" && routes[thread].Reported == null && !routes[thread].Changed);
+            modelReader.ApplyModelLog(routes, baseline.AddSeconds(13), thread, "feedback_tags", nextSpans + " model=\"gpt-6.2-astra\"");
+            Check(passed, "a later request clears only the current response label",
+                routes[thread].ResponseBodyModel == null && routes[thread].LastResponseBodyModel == "gpt-6.2-sol");
+            using (var modelView = new ModelRouteDetails())
+            {
+                var row = new ModelRoute { ThreadId = thread };
+                var probe = new ModelProbeReceipt { RequestedModel = "gpt-6.2-sol",
+                    ResponseBodyModel = "gpt-6.2-sol", TestedAtUtc = baseline };
+                modelView.UpdateRoutes(true, new[] { row }, probe);
+                var grid = modelView.Controls.OfType<System.Windows.Forms.DataGridView>().Single();
+                var summary = modelView.Controls.OfType<System.Windows.Forms.Label>().Single(label => label.AccessibleName == "独立短测结果");
+                Check(passed, "the response-body column has a visible empty state",
+                    grid.Columns[4].Visible && grid.Columns[4].HeaderText == "响应体模型" &&
+                    grid.Rows[0].Cells[4].Value.ToString() == "本机无记录");
+                Check(passed, "the independent probe is displayed outside the live conversation rows",
+                    summary.Text.Contains("单独发起的测试请求") && summary.Text.Contains("响应体模型  gpt-6.2-sol") &&
+                    grid.Rows[0].Cells[4].Value.ToString() != "gpt-6.2-sol");
+                row.RememberResponseBody("gpt-6.2-sol", baseline.AddSeconds(12));
+                modelView.UpdateRoutes(true, new[] { row }, probe);
+                Check(passed, "a pending request displays the prior confirmed model with a timestamp",
+                    grid.Rows[0].Cells[4].Value.ToString().StartsWith("gpt-6.2-sol\n最近 ", StringComparison.Ordinal));
+                row.ResponseBodyModel = "gpt-6.2-astra";
+                modelView.UpdateRoutes(true, new[] { row }, probe);
+                Check(passed, "the response-body column displays the exact recorded model when available",
+                    grid.Rows[0].Cells[4].Value.ToString() == "gpt-6.2-astra");
+            }
+            var captured = new Dictionary<string, ModelRoute>();
+            ErrorReader.IndexCapturedReply(captured, baseline.AddSeconds(15), new Dictionary<string, object>
+            { { "responseId", "resp_smoketest" }, { "responseBodyModel", "gpt-6.2-sol" } });
+            var join = new Dictionary<string, object>
+            { { "thread_id", thread }, { "turn_id", turn }, { "response_id", "resp_smoketest" } };
+            var pendingRoute = new ModelRoute { ThreadId = thread, TurnId = nextTurn, At = baseline.AddSeconds(16) };
+            ErrorReader.MatchCapturedReply(pendingRoute, captured, join);
+            Check(passed, "another turn in the same conversation supplies history only",
+                pendingRoute.ResponseBodyModel == null && pendingRoute.LastResponseBodyModel == "gpt-6.2-sol");
+            join["turn_id"] = nextTurn;
+            ErrorReader.MatchCapturedReply(pendingRoute, captured, join);
+            Check(passed, "a newer request in the same turn retains a prior confirmed model",
+                pendingRoute.ResponseBodyModel == null && pendingRoute.LastResponseBodyAt == baseline.AddSeconds(15));
+            var otherRoute = new ModelRoute { ThreadId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", TurnId = nextTurn };
+            ErrorReader.MatchCapturedReply(otherRoute, captured, join);
+            Check(passed, "responded model history never crosses conversations", otherRoute.LastResponseBodyModel == null);
+            var captureRoute = new ModelRoute { ThreadId = thread, TurnId = nextTurn, At = baseline.AddSeconds(14) };
+            ErrorReader.MatchCapturedReply(captureRoute, captured, join);
+            join["turn_id"] = nextTurn;
+            ErrorReader.MatchCapturedReply(captureRoute, captured, join);
+            Check(passed, "a live response id matches only the same thread and turn",
+                captureRoute.ResponseBodyModel == "gpt-6.2-sol" && captureRoute.Reported == null);
+            using (var captureDetails = new ModelRouteDetails())
+            {
+                captureDetails.UpdateRoutes(true, new[] { captureRoute }, null, true);
+                var flag = captureDetails.Controls.OfType<System.Windows.Forms.Label>()
+                    .Single(label => label.AccessibleName == "独立短测结果");
+                Check(passed, "the model view reports when desktop capture is attached", flag.Text.Contains("桌面自动采集  已接入"));
+            }
             return new { passed = passed.Count, checks = passed };
         }
 

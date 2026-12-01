@@ -5,19 +5,21 @@
 | 流量 | 默认通路 | 在哪里改 |
 | --- | --- | --- |
 | Chrome、Edge、Firefox 中的 ChatGPT / OpenAI 相关网站 | 本机 Clash `127.0.0.1:7890`。PAC 将直连列为候补 | [浏览器 PAC](routing/browser.pac) |
-| Codex 桌面端、Codex CLI 和已列出的 Codex 自带运行时 | 本机直连 | 生成配置时加 `-EnableCodex`，也可在生成的 ProxyBridge 文件里开启对应规则 |
+| Codex 桌面端、匹配路径的 Codex CLI 和自带运行时 | 通过 ProxyBridge 接入 Clash，包含模型采集所调用的桌面原版内核路径 | 已有软路由、希望 Codex 直连时，生成配置加 `-DisableCodex` |
 | 比特浏览器 | 应用和匹配目录内的子进程通过 ProxyBridge 接入 Clash。窗口里自己设置的独立代理依旧生效 | 生成配置时用 `-DisableBitBrowser` 关闭 |
 | DeepSeek Harness | 主程序、内置 Node、Python、Pythonw 通过 ProxyBridge 接入 Clash | 生成配置时用 `-DisableDeepSeek` 关闭 |
-| TikTok 主站、广告后台和相关 CDN，GitHub、Google、飞书、即梦及其他普通网站 | 普通浏览器默认直连 | [浏览器 PAC](routing/browser.pac) |
+| TikTok 主站、视频及相关 CDN | 普通浏览器通过本机 Clash，PAC 将直连列为候补 | [浏览器 PAC](routing/browser.pac) |
+| TikTok 广告后台和广告依赖，GitHub、Google、飞书、即梦及其他普通网站 | 普通浏览器默认直连 | [浏览器 PAC](routing/browser.pac) |
 | 回环和常见私有网段 | 直连规则优先 | [Clash 覆写](routing/clash-override.yaml.in)和生成的 ProxyBridge 文件 |
 
-应用通路和浏览器域名通路独立。比如普通 Edge 打开 TikTok 会直连，比特浏览器里的同一网址仍受比特的进程规则和窗口代理设置影响。工具进程按可执行文件路径匹配，新安装位置或新运行时需要核对路径。
+应用通路和浏览器域名通路独立。比如普通 Edge 打开 TikTok 广告后台会直连，比特浏览器里的同一网址仍受比特的进程规则和窗口代理设置影响。工具进程按可执行文件路径匹配，独立安装的 CLI、工具或新运行时需要核对路径。
 
 ## 浏览器代理域名
 
 下列域名及其子域名走代理：
 
 - `chatgpt.com`、`openai.com`、`oaistatic.com`、`oaiusercontent.com`、`oaistatsig.com`、`openaimerge.com`
+- `tiktok.com`、`tiktokcdn.com`、`tiktokcdn-us.com`、`tiktokv.com`、`tiktokv.us`、`ttwstatic.com`、`ttlivecdn.com`。广告、商业登录和分析域名的直连规则优先。
 
 以下为精确匹配的登录、验证和页面依赖：
 

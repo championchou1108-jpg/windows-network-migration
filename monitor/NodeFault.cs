@@ -73,6 +73,7 @@ namespace OpenAIProxyMonitor
 
         public static NodeFault FromCodex(DateTime at, string body, string conversationId = null)
         {
+            if (body.IndexOf("Selected model is at capacity", StringComparison.OrdinalIgnoreCase) >= 0) return null;
             bool decoding = body.IndexOf("error decoding response body", StringComparison.OrdinalIgnoreCase) >= 0;
             bool reply = decoding || body.IndexOf("stream disconnected", StringComparison.OrdinalIgnoreCase) >= 0;
             if (!reply && (body.IndexOf("error sending request", StringComparison.OrdinalIgnoreCase) < 0 ||

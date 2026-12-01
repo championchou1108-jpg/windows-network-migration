@@ -5,7 +5,7 @@
 ## 1. 准备新电脑
 
 - 安装 Windows 10/11 x64 用的 [Clash Party](https://github.com/mihomo-party-org/clash-party/releases)。订阅从自己的订阅服务重新导入。在 Clash 中使用规则模式，配置混合端口 `7890`，保持仅本机可访问、系统代理关、TUN 关。
-- 需要比特浏览器或 DeepSeek Harness 进程代理时，安装 [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge/releases) Windows 版。使用默认安装目录可直接使用本包的守护源码。
+- 需要 Codex、比特浏览器或 DeepSeek Harness 进程代理时，安装 [ProxyBridge](https://github.com/InterceptSuite/ProxyBridge/releases) Windows 版。使用默认安装目录可直接使用本包的守护源码。
 - 根据新电脑的实际网络填写可达的 IPv4 DNS 服务器。必要时在 PowerShell 用 `Get-DnsClientServerAddress -AddressFamily IPv4` 找到实际上网网卡的 DNS。Windows 网卡 DNS 由原网络设置管理。
 
 ## 2. 生成迁移文件
@@ -16,7 +16,7 @@
 .\Prepare-Migration.ps1 -DnsServers '192.168.1.1' -BitBrowserDirectory 'D:\Apps\BitBrowser' -DeepSeekDirectory 'D:\Apps\DeepSeek Harness'
 ```
 
-按需加 `-EnableCodex`、`-DisableBitBrowser` 或 `-DisableDeepSeek`。禁用某个应用后可以省略该应用的安装目录。脚本只生成本地文件，应用设置由下面的步骤完成。
+默认启用 Codex、比特浏览器和 DeepSeek Harness 的进程代理。已有软路由、希望 Codex 使用系统出口的电脑可加 `-DisableCodex`。按需加 `-DisableBitBrowser` 或 `-DisableDeepSeek`，并省略对应的安装目录。脚本只生成本地文件，应用设置由下面的步骤完成。
 
 ## 3. 应用各项设置
 
@@ -30,6 +30,14 @@
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\monitor\build.ps1
 ```
 
-双击 `monitor\OpenAIProxyMonitor.exe`。先检查悬浮窗能读出 Clash 当前所选节点。普通浏览器访问 ChatGPT，再核对 Clash 视图出现连接。用 Codex 发一条普通消息，在直连视图核对连接。比特和 DeepSeek 各发起一个新连接，再用 Clash 的连接记录确认进入同一节点。若启用了守护，挑一个无任务运行的时段退出一次 Clash，确认新连接恢复本机出口。详见[监控用法和测速逻辑](monitor/README.md)。
+双击 `monitor\OpenAIProxyMonitor.exe`。用普通浏览器访问 ChatGPT，再用 Codex 发一条普通消息，在悬浮窗的「Clash 转发」视图核对连接。使用 `-DisableCodex` 的电脑可在「Codex 直连」视图核对 Codex。比特和 DeepSeek 各发起一个新连接，再用 Clash 的连接记录确认进入同一节点。若启用了守护，挑一个无任务运行的时段退出一次 Clash，确认新连接恢复本机出口。详见[悬浮窗预览和使用说明](monitor/README.md)。
+
+### 启用桌面模型采集（可选）
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\monitor\Set-DesktopModelCapture.ps1
+```
+
+脚本只需运行一次。完全退出 Codex 后从原图标启动，在悬浮窗里展开「模型」，检查「桌面自动采集 已接入」。[模型字段与撤回方法](monitor/README.md#codex-模型路由)。
 
 迁移包保存源码、规则和恢复步骤。新电脑需要自行获取订阅链接、节点、窗口内独立代理凭据及登录状态；监控历史和本机私有 DNS 地址留在原电脑。

@@ -57,7 +57,7 @@ function FindProxyForURL(url, host) {
         return 'DIRECT';
     }
     if (matchesAnyDomain(tiktokProxyDomains)) {
-        return 'DIRECT';
+        return proxy;
     }
 
     for (var i = 0; i < openaiDomains.length; i++) {

@@ -234,6 +234,10 @@ namespace OpenAIProxyMonitor
                     directReadBytes = reading.DirectConnections.Where(c => c.HasCounters).Sum(c => c.Download),
                     directSentBytes = reading.DirectConnections.Where(c => c.HasCounters).Sum(c => c.Upload),
                     stored = RankingStore.Read() != null,
+                    modelRoutesReadable = reading.CanReadModelRoutes,
+                    lastModelProbe = reading.LastModelProbe,
+                    desktopModelCaptureActive = reading.DesktopModelCaptureActive,
+                    modelRoutes = reading.ModelRoutes.Select(r => new { r.Title, r.ThreadId, r.Selected, r.SelectionSource, r.Requested, r.Reported, r.ResponseBodyModel, r.LastResponseBodyModel, r.LastResponseBodyAt, r.Evidence, r.State, r.Changed, r.At }).ToArray(),
                     incidents = reading.CodexIncidents.Concat(reading.NetworkIncidents).OrderByDescending(f => f.At)
                         .Select(f => new { time = f.At.ToLocalTime().ToString("MM-dd HH:mm:ss"), f.Node, f.TargetHost,
                             f.Status, f.Stage, f.Description, f.ConversationTitle, f.ConversationId, f.Detail, f.Evidence, f.RecoveredAt }).ToArray()
@@ -272,7 +276,8 @@ namespace OpenAIProxyMonitor
         private static readonly Color Warning = Color.FromArgb(255, 205, 162);
         private readonly Label summary, actual, evidence, progress, rankInfo, statusDot, stripLine;
         private readonly Label downValue, upValue, downUnit, upUnit, stripDot, stripDown, stripUp;
-        private readonly Button rankButton, hideButton, expandButton, historyButton, allRanksButton;
+        private readonly Button rankButton, hideButton, expandButton, historyButton, allRanksButton, modelButton;
+        private ModelRouteDetails modelDetails;
         private readonly Label listTitle;
         private readonly Control[] expanded, strip;
         private readonly Label[,] rankRows = new Label[5, 3];
@@ -358,6 +363,11 @@ namespace OpenAIProxyMonitor
             Put("●  下载", 245, 225, 65, 20, 9, Color.FromArgb(190, 203, 249), false);
             Put("●  上传", 314, 225, 64, 20, 9, Good, false);
 
+            modelButton = MakeButton("Codex 模型   查看明细 ›", 22, 246, 354, 22, false);
+            modelButton.TextAlign = ContentAlignment.MiddleLeft;
+            modelButton.AccessibleName = "查看 Codex 模型路由";
+            modelButton.Click += delegate { ShowModelDetails(); };
+
             listTitle = Put("节点排名", 22, 268, 112, 28, 12, Ink, true);
             allRanksButton = MakeButton("总榜", 136, 269, 48, 28, false);
             allRanksButton.AccessibleName = "查看全部节点排行";
@@ -428,6 +438,7 @@ namespace OpenAIProxyMonitor
             widgetMenu.Items.Add("移到屏幕右上角", null, delegate { MoveToCorner(); });
             widgetMenu.Items.Add("查看全部节点排行", null, delegate { ShowAllRanks(); });
             widgetMenu.Items.Add("近期断线记录", null, delegate { if (compact) OpenDetails(); if (!showHistory) ToggleHistory(); });
+            widgetMenu.Items.Add("Codex 模型路由", null, delegate { ShowModelDetails(); });
             var flow = new ToolStripMenuItem("流量视图");
             foreach (var option in new[] { TrafficView.Automatic, TrafficView.Direct, TrafficView.Clash })
             {
@@ -658,7 +669,8 @@ namespace OpenAIProxyMonitor
             string timestamp = reportedFault > lastTraffic ? "最近错误 " + Clock(reportedFault) : "最近收发 " + Clock(lastTraffic);
             string lastIncident = lastNodeFault == null ? "" : Environment.NewLine + "所选节点最近记录  " + Clock(lastNodeFault.At) + "  " + lastNodeFault.Description;
             tips.SetToolTip(evidence, timestamp + lastIncident + (current.CanReadCodex ? "" : " · Codex 日志暂不可读"));
-            tips.SetToolTip(stripLine, details + Environment.NewLine + summary.Text + lastIncident);
+            string modelLine = UpdateModelSummary(current);
+            tips.SetToolTip(stripLine, details + Environment.NewLine + summary.Text + lastIncident + Environment.NewLine + modelLine);
 
             ShowRate(downValue, downUnit, rates.Down, rates.Known);
             ShowRate(upValue, upUnit, rates.Up, rates.Known);
@@ -769,6 +781,31 @@ namespace OpenAIProxyMonitor
                 tips.SetToolTip(rankRows[i, 0], label);
                 tips.SetToolTip(rankRows[i, 2], label);
             }
+        }
+
+        private string UpdateModelSummary(Reading current)
+        {
+            var focus = current.ModelRoutes.FirstOrDefault(route => !route.Ended) ?? current.ModelRoutes.FirstOrDefault();
+            string caption = focus == null ? (current.CanReadModelRoutes ? "暂无近期请求" : "读取中") :
+                focus.CapacityRetry && !focus.Ended ? "容量重试 · " + (focus.Requested ?? focus.Selected ?? "") :
+                focus.Reported != null ? ShortNode(focus.Reported, 19) + (focus.Changed ? " · 与请求不同" : " · 服务端") :
+                focus.ResponseBodyModel != null ? ShortNode(focus.ResponseBodyModel, 19) + " · 响应体标签" :
+                focus.LastResponseBodyModel != null ? ShortNode(focus.LastResponseBodyModel, 19) + " · 最近回复" :
+                focus.Requested != null ? ShortNode(focus.Requested, 19) + " · 路由无记录" : "路由无记录";
+            modelButton.Text = "模型  " + caption + "  ›";
+            modelButton.ForeColor = focus != null && (focus.CapacityRetry && !focus.Ended || focus.Changed) ? Warning : Ink;
+            tips.SetToolTip(modelButton, focus == null ? caption : focus.Title + " · " + focus.State + Environment.NewLine + caption);
+            if (modelDetails != null && !modelDetails.IsDisposed && modelDetails.Visible) modelDetails.UpdateRoutes(current.CanReadModelRoutes, current.ModelRoutes, current.LastModelProbe, current.DesktopModelCaptureActive);
+            return "模型 · " + caption;
+        }
+
+        private void ShowModelDetails()
+        {
+            if (modelDetails == null || modelDetails.IsDisposed) modelDetails = new ModelRouteDetails();
+            var reading = latest ?? new Reading();
+            modelDetails.UpdateRoutes(reading.CanReadModelRoutes, reading.ModelRoutes, reading.LastModelProbe, reading.DesktopModelCaptureActive);
+            if (modelDetails.Visible) modelDetails.Activate();
+            else if (!preview) modelDetails.Show(this);
         }
 
         private void ShowIncident(int row)
@@ -1036,6 +1073,11 @@ namespace OpenAIProxyMonitor
             expandButton.PerformClick();
             if (!Visible || stripLine.Visible || !rankButton.Visible || ClientSize.Height != fullSize.Height)
                 throw new InvalidOperationException("expand restores controls");
+            UpdateModelSummary(new Reading { CanReadModelRoutes = true, ModelRoutes = new[] {
+                new ModelRoute { Requested = "gpt-6.2-astra", Title = "主控示例", Running = true } } });
+            if (!modelButton.Visible || modelButton.Bottom > listTitle.Top || !modelButton.Text.Contains("路由无记录") ||
+                TextRenderer.MeasureText(modelButton.Text, modelButton.Font).Width > modelButton.Width - 20)
+                throw new InvalidOperationException("model evidence fits the expanded panel");
             var key = new Message();
             if (!ProcessCmdKey(ref key, Keys.Escape) || ClientSize != stripSize) throw new InvalidOperationException("Escape collapses the popup");
             OpenDetails();
@@ -1109,6 +1151,7 @@ namespace OpenAIProxyMonitor
                 return;
             }
             exiting = true;
+            if (modelDetails != null) modelDetails.Dispose();
             if (timer != null) { timer.Stop(); timer.Dispose(); }
             if (hoverTimer != null) { hoverTimer.Stop(); hoverTimer.Dispose(); }
             if (motionTimer != null) { motionTimer.Stop(); motionTimer.Dispose(); }
@@ -1195,8 +1238,15 @@ namespace OpenAIProxyMonitor
                         e.Graphics.DrawLines(pen, new[] { new Point(middle.X - 5, middle.Y - 2 * direction),
                             new Point(middle.X, middle.Y + 3 * direction), new Point(middle.X + 5, middle.Y - 2 * direction) });
                 }
-                else TextRenderer.DrawText(e.Graphics, Text, Font, rect, primary && Enabled ? Color.FromArgb(27, 34, 54) : Subtle,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                else
+                {
+                    bool leftAligned = TextAlign == ContentAlignment.MiddleLeft;
+                    if (leftAligned) rect.Inflate(-8, 0);
+                    var color = primary && Enabled ? Color.FromArgb(27, 34, 54) : leftAligned ? ForeColor : Subtle;
+                    TextRenderer.DrawText(e.Graphics, Text, Font, rect, color,
+                        (leftAligned ? TextFormatFlags.Left : TextFormatFlags.HorizontalCenter) |
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+                }
                 if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(rect, -4, -4), primary && Enabled ? Color.Black : Ink, fill);
             }
         }

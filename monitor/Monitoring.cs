@@ -23,6 +23,9 @@ namespace OpenAIProxyMonitor
         public DateTime[] Faults = new DateTime[0];
         public NodeFault[] NodeFaults = new NodeFault[0], CodexIncidents = new NodeFault[0], NetworkIncidents = new NodeFault[0];
         public NodeFault RecentLocalFault, RecentCodexFault, RecentClashNodeFault;
+        public ModelRoute[] ModelRoutes = new ModelRoute[0];
+        public bool CanReadModelRoutes, DesktopModelCaptureActive;
+        public ModelProbeReceipt LastModelProbe;
         public bool CanReadConnections, CanReadCodex;
         public bool CanProbeDirect, CanReadDirect;
     }
@@ -66,6 +69,7 @@ namespace OpenAIProxyMonitor
                 {
                     ReadDirect(reading);
                     errors.ReadHistory(reading);
+                    errors.ReadModelRoutes(reading);
                 }
             }
         }
@@ -104,7 +108,7 @@ namespace OpenAIProxyMonitor
         }
     }
 
-    internal sealed class ErrorReader
+    internal sealed partial class ErrorReader
     {
         private const int SqliteRow = 100;
         private static readonly Regex OpenAiText = new Regex(@"\b(?:[a-z0-9-]+\.)*(?:chatgpt\.com|openai\.com|oaistatic\.com|oaiusercontent\.com)(?:\b|:)", RegexOptions.IgnoreCase);
