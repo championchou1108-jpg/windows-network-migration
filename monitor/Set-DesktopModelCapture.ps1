@@ -40,11 +40,32 @@ $package = Get-AppxPackage -Name OpenAI.Codex |
     Sort-Object Version -Descending | Select-Object -First 1
 if (!$package) { throw 'The registered Codex desktop package could not be found.' }
 
-$native = Join-Path $package.InstallLocation 'app\resources\codex.exe'
-$nativeOutput = @(& $native --version)
-$nativeExit = $LASTEXITCODE
-$expectedVersion = $nativeOutput | Select-Object -First 1
-if ($nativeExit -ne 0 -or $expectedVersion -notmatch '^codex-cli ') { throw 'The official Codex binary did not respond.' }
+function Get-CachedNativeVersion {
+    $native = Join-Path $package.InstallLocation 'app\resources\codex.exe'
+    $bundled = Get-Item -LiteralPath $native
+    $cacheRoot = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'
+    $nativeForCheck = $null
+    if (Test-Path -LiteralPath $cacheRoot -PathType Container) {
+        $cached = @(Get-ChildItem -LiteralPath $cacheRoot -Directory | Sort-Object LastWriteTimeUtc -Descending |
+            ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'codex.exe') -ErrorAction SilentlyContinue } |
+            Where-Object { $_.Length -eq $bundled.Length -and !$_.PSIsContainer })
+        if ($cached.Count) {
+            $bundledHash = (Get-FileHash -LiteralPath $native -Algorithm SHA256).Hash
+            foreach ($item in $cached) {
+                if ((Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -eq $bundledHash) {
+                    $nativeForCheck = $item.FullName
+                    break
+                }
+            }
+        }
+    }
+    if (!$nativeForCheck) { throw 'The collector did not prepare a matching cached runtime.' }
+    $nativeOutput = @(& $nativeForCheck --version)
+    $nativeExit = $LASTEXITCODE
+    $expectedVersion = $nativeOutput | Select-Object -First 1
+    if ($nativeExit -ne 0 -or $expectedVersion -notmatch '^codex-cli ') { throw 'The official Codex binary did not respond.' }
+    return $expectedVersion
+}
 
 New-Item -ItemType Directory -Force -Path $folder | Out-Null
 $tag = [guid]::NewGuid().ToString('N')
@@ -63,6 +84,7 @@ try {
         $wrapperOutput = @(& $candidate --version)
         $wrapperExit = $LASTEXITCODE
         $version = $wrapperOutput | Select-Object -First 1
+        $expectedVersion = Get-CachedNativeVersion
         if ($wrapperExit -ne 0 -or $version -ne $expectedVersion) {
             throw 'The collector did not select the registered desktop Codex version.'
         }

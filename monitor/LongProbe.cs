@@ -45,7 +45,8 @@ namespace OpenAIProxyMonitor
                 Action publish = () =>
                 {
                     lock (locker) progress.Report(new ProbeProgress {
-                        Stage = "Codex 入口长测 · " + scores.Length + " 条线路", EndsUtc = end, Scores = Ranker.Snapshot(Ranker.OrderLong(scores))
+                        Phase = ProbePhase.Long, Stage = "Codex 入口长测 · " + scores.Length + " 条线路",
+                        EndsUtc = end, Scores = Ranker.Snapshot(Ranker.OrderLong(scores))
                     });
                 };
                 try
@@ -118,7 +119,7 @@ namespace OpenAIProxyMonitor
                 using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     timeout.CancelAfter(timeoutMs);
-                    using (timeout.Token.Register(delegate { CloseSocket(); }))
+                    using (timeout.Token.Register(AbortSocket))
                     {
                         try
                         {
@@ -194,13 +195,21 @@ namespace OpenAIProxyMonitor
                 return parts.Length > 1 && int.TryParse(parts[1], out value) ? value : 0;
             }
 
-            private void CloseSocket() { var socket = tcp; if (socket != null) socket.Close(); }
+            private void AbortSocket()
+            {
+                // TcpClient.Close clears the socket while the Framework's pending EndConnect still needs it.
+                var client = tcp;
+                if (client == null) return;
+                var socket = client.Client;
+                if (socket != null) socket.Close();
+            }
+
             public void Dispose()
             {
                 var secure = tls;
                 tls = null;
                 if (secure != null) secure.Dispose();
-                CloseSocket();
+                if (tcp != null) tcp.Close();
                 tcp = null;
             }
         }

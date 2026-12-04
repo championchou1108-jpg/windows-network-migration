@@ -15,12 +15,12 @@ namespace OpenAIProxyMonitor
         private static readonly Regex Upstream = new Regex(@"^(?<address>\S+)\s+connect error:", RegexOptions.IgnoreCase);
         private static readonly Regex Time = new Regex(@"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})");
         private static readonly Regex Timeout = new Regex(@"timeout|timed out|deadline exceeded", RegexOptions.IgnoreCase);
-        private static readonly Regex Disconnect = new Regex(@"connection reset|connection abort|connection refused|broken pipe|unexpected EOF|\b1005[34]\b", RegexOptions.IgnoreCase);
+        private static readonly Regex Disconnect = new Regex(@"stream (?:disconnected|closed|terminated)|error sending request|connection (?:failed|reset|abort|refused)|broken pipe|unexpected EOF|handshake.{0,25}fail|\b1005[34]\b|\bconnectex\b", RegexOptions.IgnoreCase);
         private static readonly Regex Duration = new Regex(@"\b(?:elapsed|duration|after|took)\s*(?:[=:]\s*|\s+)?(?<value>\d+(?:\.\d+)?)\s*(?<unit>ms|seconds?|s)\b", RegexOptions.IgnoreCase);
         public DateTime At;
         public DateTime? RecoveredAt;
         public IncidentKind Kind;
-        public string Node, TargetHost;
+        public string Node, TargetHost, ProxyGroup;
         public string Reported, Evidence;
         public string ConversationId, ConversationTitle, Detail;
         public int? TimeoutMilliseconds;
@@ -50,7 +50,7 @@ namespace OpenAIProxyMonitor
             {
                 switch (Kind)
                 {
-                    case IncidentKind.CodexRequest: return "发送失败";
+                    case IncidentKind.CodexRequest: return Reported == "Codex TLS 证书校验失败" ? "证书校验失败" : "发送失败";
                     case IncidentKind.CodexReply: return "回复断开";
                     case IncidentKind.ClashPort: return TimedOut ? "端口超时" : "端口不可用";
                     case IncidentKind.ClashMonitor: return "接口无响应";
@@ -75,10 +75,22 @@ namespace OpenAIProxyMonitor
         {
             if (body.IndexOf("Selected model is at capacity", StringComparison.OrdinalIgnoreCase) >= 0) return null;
             bool decoding = body.IndexOf("error decoding response body", StringComparison.OrdinalIgnoreCase) >= 0;
-            bool reply = decoding || body.IndexOf("stream disconnected", StringComparison.OrdinalIgnoreCase) >= 0;
-            if (!reply && (body.IndexOf("error sending request", StringComparison.OrdinalIgnoreCase) < 0 ||
-                body.IndexOf("chatgpt.com/backend-api/codex/responses", StringComparison.OrdinalIgnoreCase) < 0)) return null;
+            bool certificate = body.IndexOf("invalid peer certificate", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool reply = !certificate && (decoding || body.IndexOf("stream disconnected", StringComparison.OrdinalIgnoreCase) >= 0);
+            bool send = body.IndexOf("error sending request", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                (body.IndexOf("chatgpt.com/backend-api/codex/responses", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 body.IndexOf("stream connection failed; waiting to retry", StringComparison.OrdinalIgnoreCase) >= 0);
+            if (!certificate && !reply && !send) return null;
             Guid id;
+            if (certificate)
+            {
+                bool wrongName = body.IndexOf("certificate not valid for name", StringComparison.OrdinalIgnoreCase) >= 0;
+                return new NodeFault { At = at, Kind = IncidentKind.CodexRequest, TargetHost = "chatgpt.com" + LongProbe.CodexPath,
+                    Reported = "Codex TLS 证书校验失败", Evidence = wrongName ? "invalid peer certificate · certificate not valid for name" : "invalid peer certificate",
+                    ConversationId = Guid.TryParseExact(conversationId, "D", out id) ? id.ToString("D") : null,
+                    Detail = wrongName ? "建立 Codex 连接时收到的证书与请求域名不匹配。日志无法定位证书来自哪一跳。" :
+                        "建立 Codex 连接时证书验证失败。" };
+            }
             string detail = reply ? "Codex 没有收到完整回复。" : "Codex 发起请求时出错，服务器是否收到未知。";
             string evidence = decoding ? "error decoding response body" : reply ? "stream disconnected before completion" : "error sending request";
             var systemCode = Regex.Match(body, @"\bos error\s+(\d{1,6})\b", RegexOptions.IgnoreCase);
@@ -158,10 +170,13 @@ namespace OpenAIProxyMonitor
             int? ms = null;
             if (timedOut && duration.Success && double.TryParse(duration.Groups["value"].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value))
                 ms = (int)Math.Min(int.MaxValue, value * (duration.Groups["unit"].Value.Equals("ms", StringComparison.OrdinalIgnoreCase) ? 1 : 1000));
-            return new NodeFault { At = stamp, Node = node, TargetHost = target.Groups["target"].Value, TimeoutMilliseconds = ms, TimedOut = timedOut,
+            var route = Regex.Match(line, @"\bdial (?<group>[^\r\n]+?) \(match [^\r\n]+?\) [^\r\n]*?-->");
+            string group = route.Success ? route.Groups["group"].Value : null;
+            return new NodeFault { At = stamp, Node = node, TargetHost = target.Groups["target"].Value, TimeoutMilliseconds = ms, TimedOut = timedOut, ProxyGroup = group,
                 Detail = (timedOut ? "Clash 连接外网目标时超时。" : "Clash 连接外网目标时失败。") +
                     (node == null ? "日志缺少可唯一对应的节点。" : "日志中的上游地址可对应到这个节点。"),
-                Evidence = timedOut ? Timeout.Match(error).Value : Disconnect.Match(error).Value };
+                Evidence = (timedOut ? Timeout.Match(error).Value : Disconnect.Match(error).Value) +
+                    (group == null ? "" : " · Clash 代理组 " + group) };
         }
 
         private static bool TryTime(string line, out DateTime time)

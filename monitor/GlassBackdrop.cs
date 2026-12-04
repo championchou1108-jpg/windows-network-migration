@@ -125,8 +125,8 @@ namespace OpenAIProxyMonitor
                 {
                     using (var divider = new Pen(Color.FromArgb(44, 203, 214, 233)))
                     {
-                        graphics.DrawLine(divider, 25 * scale, 252 * scale, size.Width - 25 * scale, 252 * scale);
-                        graphics.DrawLine(divider, 25 * scale, 476 * scale, size.Width - 25 * scale, 476 * scale);
+                        graphics.DrawLine(divider, 25 * scale, 248 * scale, size.Width - 25 * scale, 248 * scale);
+                        graphics.DrawLine(divider, 25 * scale, 498 * scale, size.Width - 25 * scale, 498 * scale);
                     }
                 }
             }

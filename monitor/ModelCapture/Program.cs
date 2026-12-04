@@ -14,7 +14,10 @@ using System.Web.Script.Serialization;
 internal static class Program
 {
     private const string RealVariable = "CODEX_MODEL_CAPTURE_REAL";
+    private const string SseTarget = "codex_api::sse::responses";
     private const string SseMarker = "SSE event: ";
+    private const string WebSocketTarget = "tungstenite::protocol";
+    private const string WebSocketMarker = "Received message ";
     private const int MaxLine = 2 * 1024 * 1024;
     private static readonly Regex ModelId = new Regex(@"\A[a-z0-9][a-z0-9._-]{0,95}\z", RegexOptions.IgnoreCase);
     private static readonly Regex ResponseId = new Regex(@"\Aresp_[a-z0-9_-]{1,150}\z", RegexOptions.IgnoreCase);
@@ -43,7 +46,8 @@ internal static class Program
             // Desktop asks the same executable for version and helper commands as well.
             bool markDesktop = desktopOwner || Environment.GetEnvironmentVariable("CODEX_MODEL_CAPTURE_DESKTOP") == "1";
             bool capture = (desktopOwner || explicitlyProvided || markDesktop) && args.Contains("app-server") && !args.Any(arg =>
-                arg == "daemon" || arg == "generate-ts" || arg == "generate-json-schema" || arg == "--help" || arg == "help");
+                arg == "daemon" || arg == "--print-startup-config" || arg == "generate-ts" ||
+                arg == "generate-json-schema" || arg == "--help" || arg == "help");
             var launch = new ProcessStartInfo(real, String.Join(" ", args.Select(QuoteWindowsArgument)))
             {
                 UseShellExecute = false, RedirectStandardError = true, RedirectStandardInput = true,
@@ -54,7 +58,8 @@ internal static class Program
                 launch.StandardErrorEncoding = Encoding.UTF8;
                 launch.EnvironmentVariables["LOG_FORMAT"] = "json";
                 var current = launch.EnvironmentVariables["RUST_LOG"];
-                launch.EnvironmentVariables["RUST_LOG"] = (String.IsNullOrEmpty(current) ? "warn" : current) + ",codex_api::sse::responses=trace";
+                launch.EnvironmentVariables["RUST_LOG"] = (String.IsNullOrEmpty(current) ? "warn" : current) +
+                    "," + SseTarget + "=trace," + WebSocketTarget + "=trace," + WebSocketTarget + "::frame=warn";
             }
             launch.EnvironmentVariables["CODEX_CLI_PATH"] = real;
             launch.EnvironmentVariables.Remove(RealVariable);
@@ -152,23 +157,32 @@ internal static class Program
 
     private static void ProcessLine(string line)
     {
-        if (line.IndexOf(SseMarker, StringComparison.Ordinal) < 0)
+        if (line.IndexOf(SseTarget, StringComparison.Ordinal) < 0 &&
+            line.IndexOf(WebSocketTarget, StringComparison.Ordinal) < 0)
         {
-            if (!(line.Contains("codex_api::sse::responses") && line.Contains("\"TRACE\"")))
-                Console.Error.WriteLine(line);
+            Console.Error.WriteLine(line);
             return;
         }
 
-        // SSE diagnostics contain user and tool data. Only validated metadata may leave this reader.
+        // Transport traces include raw messages. Consume them here and persist only validated fields.
         try
         {
             var record = Json.DeserializeObject(line) as IDictionary<string, object>;
-            if (Field(record, "target") as string != "codex_api::sse::responses") return;
             var fields = Field(record, "fields") as IDictionary<string, object>;
+            var target = Field(fields, "log.target") as string ?? Field(record, "target") as string;
+            bool sse = target == SseTarget;
+            bool webSocket = target == WebSocketTarget ||
+                (target != null && target.StartsWith(WebSocketTarget + "::", StringComparison.Ordinal));
+            if (!sse && !webSocket || Field(record, "level") as string != "TRACE")
+            {
+                Console.Error.WriteLine(line);
+                return;
+            }
             var message = Field(fields, "message") as string;
-            if (message == null || !message.StartsWith(SseMarker + "{", StringComparison.Ordinal)) return;
+            string prefix = sse ? SseMarker : WebSocketMarker;
+            if (message == null || !message.StartsWith(prefix + "{", StringComparison.Ordinal)) return;
 
-            var evt = Json.DeserializeObject(message.Substring(SseMarker.Length)) as IDictionary<string, object>;
+            var evt = Json.DeserializeObject(message.Substring(prefix.Length)) as IDictionary<string, object>;
             var response = Field(evt, "response") as IDictionary<string, object>;
             var eventType = Field(evt, "type") as string;
             string bodyModel = eventType == "response.created" || eventType == "response.in_progress" || eventType == "response.completed"
@@ -191,7 +205,7 @@ internal static class Program
             var time = DateTime.UtcNow;
             string path = Path.Combine(Store, time.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + "-" + Process.GetCurrentProcess().Id + ".jsonl");
             var row = Json.Serialize(new { threadId, turnId, responseId, requestedModel = requested, responseBodyModel = bodyModel,
-                routeModel, observedAtUtc = time.ToString("o", CultureInfo.InvariantCulture) });
+                routeModel, transport = sse ? "sse" : "websocket", observedAtUtc = time.ToString("o", CultureInfo.InvariantCulture) });
             File.AppendAllText(path, row + "\n", new UTF8Encoding(false));
             Recorded.Add(stamp);
         }

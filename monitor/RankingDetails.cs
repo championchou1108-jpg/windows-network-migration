@@ -11,7 +11,8 @@ namespace OpenAIProxyMonitor
         private readonly Label hint;
         private readonly ComboBox view;
         private Ranking completed;
-        private ProbeProgress screening;
+        private ProbeProgress screening, active;
+        private bool followActive = true;
         private NodeScore[] rows = new NodeScore[0];
 
         public RankingDetails(bool screeningActive)
@@ -28,12 +29,14 @@ namespace OpenAIProxyMonitor
             view.Items.AddRange(new object[] { "综合排名", "初测排名" });
             view.SelectedIndex = screeningActive ? 1 : 0;
             view.SelectedIndexChanged += delegate { Render(); };
+            view.SelectionChangeCommitted += delegate { followActive = false; };
             hint = new Label { AutoSize = true, Padding = new Padding(6, 5, 0, 0) };
             var toolbar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false, Padding = new Padding(8, 5, 8, 5) };
             toolbar.Controls.Add(view);
             toolbar.Controls.Add(hint);
 
-            table = new ListView { View = View.Details, VirtualMode = true, FullRowSelect = true, Dock = DockStyle.Fill,
+            table = new ListView { View = View.Details, VirtualMode = true, FullRowSelect = true, MultiSelect = false,
+                HideSelection = false, Dock = DockStyle.Fill,
                 AccessibleName = "节点初测、复测及长测结果" };
             table.Columns.Add("排名", 54);
             table.Columns.Add("订阅", 132);
@@ -50,23 +53,65 @@ namespace OpenAIProxyMonitor
             Render();
         }
 
-        public void SetResults(Ranking result, ProbeProgress initial)
+        public void SetResults(Ranking result, ProbeProgress initial, ProbeProgress live = null)
         {
-            if (completed == result && screening == initial) return;
-            bool justStarted = screening == null && initial != null;
+            if (completed == result && screening == initial && active == live) return;
+            bool enteringStage = StageIndex(active) != StageIndex(live);
             completed = result;
             screening = initial;
-            if (justStarted && view.SelectedIndex != 1) view.SelectedIndex = 1;
+            active = live;
+            int stageIndex = StageIndex(active);
+            if (followActive && enteringStage && stageIndex != view.SelectedIndex) view.SelectedIndex = stageIndex;
             else Render();
+        }
+
+        private static int StageIndex(ProbeProgress live)
+        {
+            return live != null && live.IsScreening ? 1 : 0;
+        }
+
+        internal string SelectedNode
+        {
+            get
+            {
+                if (table.SelectedIndices.Count == 0) return null;
+                var row = rows.ElementAtOrDefault(table.SelectedIndices[0]);
+                return row == null ? null : row.Key;
+            }
+        }
+
+        public void SelectNode(string key)
+        {
+            followActive = true;
+            view.SelectedIndex = StageIndex(active);
+            SelectRow(key);
+        }
+
+        private void SelectRow(string key)
+        {
+            int index = key == null ? -1 : Array.FindIndex(rows, row => row.Key == key);
+            if (table.SelectedIndices.Count > 0 && table.SelectedIndices[0] == index) return;
+            table.SelectedIndices.Clear();
+            if (index < 0) return;
+            // A virtual list can select its items after the native control exists.
+            var handle = table.Handle;
+            table.SelectedIndices.Add(index);
+            table.EnsureVisible(index);
         }
 
         private void Render()
         {
+            string selected = SelectedNode;
             bool initialOnly = view.SelectedIndex == 1;
             if (initialOnly && screening != null)
             {
                 rows = screening.Scores;
                 hint.Text = screening.Stage;
+            }
+            else if (!initialOnly && active != null && !active.IsScreening && active.Scores != null)
+            {
+                rows = active.Scores;
+                hint.Text = active.Stage;
             }
             else if (completed != null)
             {
@@ -80,6 +125,7 @@ namespace OpenAIProxyMonitor
                 hint.Text = initialOnly ? "等待初测结果" : "等待综合排名";
             }
             table.VirtualListSize = rows.Length;
+            SelectRow(selected);
             table.Invalidate();
         }
 

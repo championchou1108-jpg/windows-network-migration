@@ -55,9 +55,20 @@ namespace OpenAIProxyMonitor
             Check(passed, "duration requires explicit units",
                 NodeFault.Parse(log.Replace("i/o timeout", "i/o timeout after 11.5s"), endpoints).TimeoutMilliseconds == 11500 &&
                 NodeFault.Parse(log.Replace("i/o timeout", "i/o timeout after 11.5"), endpoints).TimeoutMilliseconds == null);
+            var groupTimeout = NodeFault.Parse(log.Replace("dial group", "dial 统一代理 (match GeoSite/openai)")
+                .Replace("edge.example:20016 connect error: i/o timeout", "failed to create session: context deadline exceeded"), endpoints);
+            Check(passed, "a Clash group can be recorded without guessing a node",
+                groupTimeout != null && groupTimeout.TimedOut && groupTimeout.Node == null && groupTimeout.ProxyGroup == "统一代理" &&
+                groupTimeout.Evidence.Contains("统一代理"));
             var streamFault = NodeFault.FromCodex(baseline, "stream disconnected before completion: network error: error decoding response body");
             var sendFault = NodeFault.FromCodex(baseline, "error sending request for url (https://chatgpt.com/backend-api/codex/responses)");
             var bridgeFault = NodeFault.FromForwarder("2026-11-19T08:00:00+08:00 WAITING_FOR_CLASH_DIRECT Local SOCKS connect timed out");
+            var retryWithoutUrl = NodeFault.FromCodex(baseline, "stream connection failed; waiting to retry error=Connection failed: error sending request retry_delay=60s");
+            var tlsFault = NodeFault.FromCodex(baseline, "stream disconnected before completion: invalid peer certificate: certificate not valid for name");
+            Check(passed, "URL-free retries and TLS certificate errors are reported under Codex requests",
+                retryWithoutUrl != null && retryWithoutUrl.Kind == IncidentKind.CodexRequest &&
+                tlsFault != null && tlsFault.Kind == IncidentKind.CodexRequest && tlsFault.Status == "证书校验失败" &&
+                NodeFault.FromCodex(baseline, "error sending request for an unrelated service") == null);
             Check(passed, "Codex and loopback outages appear without guessing a node",
                 streamFault != null && sendFault != null && bridgeFault != null && bridgeFault.At == baseline &&
                 new[] { streamFault, sendFault, bridgeFault }.All(f => f.Node == null && !gate.ShouldRank(baseline, roster, true, false, new[] { f })));
@@ -128,7 +139,7 @@ namespace OpenAIProxyMonitor
             using (var details = new RankingDetails(true))
             {
                 var list = details.Controls.OfType<System.Windows.Forms.ListView>().Single();
-                details.SetResults(null, new ProbeProgress { Stage = "初测 3 / 4 · 通过 2", Scores = initial, IsScreening = true });
+                details.SetResults(null, new ProbeProgress { Stage = "初测 3 / 4 · 通过 2", Scores = initial, Phase = ProbePhase.Screening });
                 bool live = list.VirtualListSize == 4 && list.Items[3].SubItems[3].Text == "待测";
                 details.SetResults(new Ranking { Scores = new[] { failed, slowComplete, fastComplete } }, null);
                 Check(passed, "the details window updates the live and completed initial table",

@@ -50,14 +50,18 @@ namespace OpenAIProxyMonitor
         public int SubscriptionCount { get; set; }
         public int LoadedSubscriptions { get; set; }
         public NodeScore[] Scores { get; set; }
-        public string Recommended { get { return (Scores ?? new NodeScore[0]).Where(x => x.CoversAllEndpoints && x.LongPassed >= 2 &&
+        public string Notice { get; set; }
+        public string Recommended { get { return !string.IsNullOrEmpty(Notice) ? null : (Scores ?? new NodeScore[0]).Where(x => x.CoversAllEndpoints && x.LongPassed >= 2 &&
             x.LongPassed >= x.LongCount * 0.9 && x.LongSamples.Last() > 0).Select(x => x.Key).FirstOrDefault(); } }
     }
+
+    internal enum ProbePhase { Loading, Screening, Retest, PreparingLong, Long }
 
     internal sealed class ProbeProgress
     {
         public string Stage;
-        public bool IsScreening;
+        public ProbePhase Phase;
+        public bool IsScreening { get { return Phase == ProbePhase.Screening; } }
         public int Screened, PassedScreen;
         public DateTime EndsUtc;
         public NodeScore[] Scores;
@@ -95,7 +99,7 @@ namespace OpenAIProxyMonitor
                 Action publishScreen = () =>
                 {
                     progress.Report(new ProbeProgress {
-                        IsScreening = true, Screened = checkedCount, PassedScreen = passedCount,
+                        Phase = ProbePhase.Screening, Screened = checkedCount, PassedScreen = passedCount,
                         Stage = "初测 " + checkedCount + " / " + all.Length + " · 通过 " + passedCount,
                         Scores = Snapshot(OrderScreen(all))
                     });
@@ -127,7 +131,8 @@ namespace OpenAIProxyMonitor
                 for (int round = 0; round < 2 && scores.Length > 0; round++)
                 {
                     int currentRound = round;
-                    progress.Report(new ProbeProgress { Stage = "复测 " + (round + 1) + " / 2  ·  " + scores.Length + " 条线路", Scores = Snapshot(Order(scores)) });
+                    progress.Report(new ProbeProgress { Phase = ProbePhase.Retest,
+                        Stage = "复测 " + (round + 1) + " / 2  ·  " + scores.Length + " 条线路", Scores = Snapshot(Order(scores)) });
                     for (int endpoint = 0; endpoint < 3; endpoint++)
                     {
                         int target = endpoint;
@@ -136,24 +141,33 @@ namespace OpenAIProxyMonitor
                             var score = scores[(i + currentRound) % scores.Length];
                             score.Samples[currentRound * 3 + target] = await Check(pipe, score, target, token).ConfigureAwait(false);
                         }, token).ConfigureAwait(false);
-                        progress.Report(new ProbeProgress { Stage = "复测 " + (round + 1) + " / 2  ·  " + scores.Length + " 条线路", Scores = Snapshot(Order(scores)) });
+                        progress.Report(new ProbeProgress { Phase = ProbePhase.Retest,
+                            Stage = "复测 " + (round + 1) + " / 2  ·  " + scores.Length + " 条线路", Scores = Snapshot(Order(scores)) });
                     }
                     if (round == 0) await Task.Delay(900, token).ConfigureAwait(false);
                 }
             }
             var finalists = ChooseFinalists(scores);
+            string notice = null;
             if (finalists.Length > 0)
             {
-                progress.Report(new ProbeProgress { Stage = "准备长测 " + finalists.Length + " 条线路", Scores = Snapshot(finalists) });
-                await LongProbe.Run(roster, catalog, finalists, progress, longSeconds, sampleSeconds, token).ConfigureAwait(false);
+                progress.Report(new ProbeProgress { Phase = ProbePhase.PreparingLong,
+                    Stage = "准备长测 " + finalists.Length + " 条线路", Scores = Snapshot(finalists) });
+                try
+                {
+                    await LongProbe.Run(roster, catalog, finalists, progress, longSeconds, sampleSeconds, token).ConfigureAwait(false);
+                }
+                catch (IOException error) { token.ThrowIfCancellationRequested(); notice = "长测未完成 · " + error.Message; }
+                catch (TimeoutException) { token.ThrowIfCancellationRequested(); notice = "长测启动超时 · 已保留初测和复测"; }
             }
-            if (catalog != null && ProbeSubscriptions.Read().Key != catalog.Key) throw new IOException("订阅文件已更新，请重新测速");
-            if (includeDirect && NativeConnections.HasTunnel()) throw new IOException("系统隧道已启用，请重新测速");
+            else notice = "复测结束 · 无线路进入长测";
+            if (catalog != null && ProbeSubscriptions.Read().Key != catalog.Key) notice = "测速期间订阅已更新 · 已保留测量结果";
+            if (includeDirect && NativeConnections.HasTunnel()) notice = "测速期间启用了系统隧道 · 已保留测量结果";
             return new Ranking {
                 Version = 3,
                 ScopeKey = catalog == null ? RankingStore.Key(NativeConnections.Label) : catalog.Key, Group = catalog == null ? NativeConnections.Label : "全部订阅", FinishedUtc = DateTime.UtcNow,
                 SubscriptionCount = catalog == null ? 0 : catalog.Items.Length, LoadedSubscriptions = all.Where(x => !x.IsDirect).Select(x => x.ProviderId).Distinct().Count(),
-                Screened = all.Length, PassedScreen = all.Count(x => x.Screening > 0),
+                Screened = all.Length, PassedScreen = all.Count(x => x.Screening > 0), Notice = notice,
                 Scores = OrderLong(finalists).Concat(Order(scores.Except(finalists)))
                     .Concat(OrderScreen(all.Except(scores))).ToArray()
             };

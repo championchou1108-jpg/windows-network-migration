@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Management;
 using System.Security.Cryptography;
+using System.Threading;
 
 internal static class NativeRuntime
 {
@@ -21,7 +22,7 @@ internal static class NativeRuntime
 
         string bundled = Path.Combine(package, "app", "resources", "codex.exe");
         if (!File.Exists(bundled)) return null;
-        return FindMatchingCache(bundled) ?? bundled;
+        return EnsureCached(bundled, Cache);
     }
 
     private static string FindDesktopAncestor()
@@ -114,34 +115,83 @@ internal static class NativeRuntime
         }
     }
 
-    private static string FindMatchingCache(string bundled)
+    internal static string EnsureCached(string bundled, string cache)
     {
-        try
+        string resources = Path.GetDirectoryName(bundled);
+        var names = new List<string> { "codex.exe" };
+        names.AddRange(new[] { "codex-code-mode-host.exe", "codex-command-runner.exe", "codex-windows-sandbox-setup.exe" }
+            .Where(name => File.Exists(Path.Combine(resources, name))));
+        Directory.CreateDirectory(cache);
+        using (var sha = SHA256.Create())
         {
-            if (!Directory.Exists(Cache)) return null;
-            var reference = new FileInfo(bundled);
-            var candidates = new DirectoryInfo(Cache).EnumerateDirectories().OrderByDescending(dir => dir.LastWriteTimeUtc)
-                .Select(dir => new FileInfo(Path.Combine(dir.FullName, "codex.exe")))
-                .Where(file => file.Exists && file.Length == reference.Length && file.Extension == ".exe").ToArray();
-            if (candidates.Length == 0) return null;
-
-            using (var sha256 = SHA256.Create())
+            var hashes = names.ToDictionary(name => name, name => Hash(sha, Path.Combine(resources, name)));
+            var sizes = names.ToDictionary(name => name, name => new FileInfo(Path.Combine(resources, name)).Length);
+            string cached = FindMatchingCache(cache, sha, hashes, sizes);
+            if (cached != null) return cached;
+            string key = BitConverter.ToString(hashes["codex.exe"], 0, 8).Replace("-", "");
+            using (var gate = new Mutex(false, @"Local\OpenAIProxyMonitor.Runtime." + key))
             {
-                byte[] exact = Hash(sha256, bundled);
-                foreach (var file in candidates)
+                // Each publisher has its own staging and final paths. A suspended publisher
+                // must not block every desktop startup waiting for the shared cache.
+                bool ownsGate;
+                try { ownsGate = gate.WaitOne(TimeSpan.FromSeconds(3)); }
+                catch (AbandonedMutexException) { ownsGate = true; }
+                try
                 {
+                    cached = FindMatchingCache(cache, sha, hashes, sizes);
+                    if (cached != null) return cached;
+                    string generation = "capture-" + key + "-" + Guid.NewGuid().ToString("N");
+                    string staging = Path.Combine(cache, "." + generation);
+                    string final = Path.Combine(cache, generation);
+                    Directory.CreateDirectory(staging);
                     try
                     {
-                        if (exact.SequenceEqual(Hash(sha256, file.FullName))) return file.FullName;
+                        foreach (string name in names)
+                        {
+                            string copy = Path.Combine(staging, name);
+                            File.Copy(Path.Combine(resources, name), copy);
+                            if (!hashes[name].SequenceEqual(Hash(sha, copy)))
+                                throw new IOException("The installed Codex runtime changed during copying.");
+                        }
+                        Directory.Move(staging, final);
+                        return Path.Combine(final, "codex.exe");
                     }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
+                    finally
+                    {
+                        if (Directory.Exists(staging))
+                        {
+                            foreach (string name in names)
+                            {
+                                string copy = Path.Combine(staging, name);
+                                if (File.Exists(copy)) { File.SetAttributes(copy, FileAttributes.Normal); File.Delete(copy); }
+                            }
+                            Directory.Delete(staging);
+                        }
+                    }
                 }
+                finally { if (ownsGate) gate.ReleaseMutex(); }
             }
-            return null;
         }
-        catch (IOException) { return null; }
-        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    private static string FindMatchingCache(string cache, HashAlgorithm sha, Dictionary<string, byte[]> hashes,
+        Dictionary<string, long> sizes)
+    {
+        foreach (var dir in new DirectoryInfo(cache).GetDirectories().Where(d => !d.Name.StartsWith("."))
+            .OrderByDescending(d => d.LastWriteTimeUtc))
+        {
+            try
+            {
+                bool matches = sizes.All(pair => {
+                    var file = new FileInfo(Path.Combine(dir.FullName, pair.Key));
+                    return file.Exists && file.Length == pair.Value;
+                }) && hashes.All(pair => pair.Value.SequenceEqual(Hash(sha, Path.Combine(dir.FullName, pair.Key))));
+                if (matches) return Path.Combine(dir.FullName, "codex.exe");
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return null;
     }
 
     private static byte[] Hash(HashAlgorithm algorithm, string path)

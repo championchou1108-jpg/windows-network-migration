@@ -20,9 +20,8 @@ namespace OpenAIProxyMonitor
         public ProxyRoster Roster;
         public ObservedConnection[] Connections = new ObservedConnection[0];
         public ObservedConnection[] DirectConnections = new ObservedConnection[0];
-        public DateTime[] Faults = new DateTime[0];
         public NodeFault[] NodeFaults = new NodeFault[0], CodexIncidents = new NodeFault[0], NetworkIncidents = new NodeFault[0];
-        public NodeFault RecentLocalFault, RecentCodexFault, RecentClashNodeFault;
+        public NodeFault RecentLocalFault, RecentCodexFault, RecentClashFault, RecentClashNodeFault;
         public ModelRoute[] ModelRoutes = new ModelRoute[0];
         public bool CanReadModelRoutes, DesktopModelCaptureActive;
         public ModelProbeReceipt LastModelProbe;
@@ -39,7 +38,7 @@ namespace OpenAIProxyMonitor
         public async Task<Reading> Read(CancellationToken token)
         {
             var reading = new Reading { Internet = IsOnline() };
-            reading.Faults = errors.NewFaults(out reading.CanReadCodex);
+            reading.CanReadCodex = errors.ReadCodex();
             try
             {
                 try
@@ -53,7 +52,6 @@ namespace OpenAIProxyMonitor
                 catch (UnauthorizedAccessException) { pipe = null; return reading; }
                 catch (System.Management.ManagementException) { pipe = null; return reading; }
 
-                errors.ReadNodeFaults(reading);
                 try
                 {
                     reading.Connections = await Clash.ReadConnections(pipe, token).ConfigureAwait(false);
@@ -67,6 +65,7 @@ namespace OpenAIProxyMonitor
             {
                 if (!token.IsCancellationRequested)
                 {
+                    errors.ReadNodeFaults(reading);
                     ReadDirect(reading);
                     errors.ReadHistory(reading);
                     errors.ReadModelRoutes(reading);
@@ -111,15 +110,11 @@ namespace OpenAIProxyMonitor
     internal sealed partial class ErrorReader
     {
         private const int SqliteRow = 100;
-        private static readonly Regex OpenAiText = new Regex(@"\b(?:[a-z0-9-]+\.)*(?:chatgpt\.com|openai\.com|oaistatic\.com|oaiusercontent\.com)(?:\b|:)", RegexOptions.IgnoreCase);
-        private static readonly Regex Fault = new Regex(@"stream disconnected|stream closed|stream terminated|error sending request|connection failed|connection reset|connection abort|connection timed out|i/o timeout|deadline exceeded|handshake.{0,25}(?:fail|timeout)|\b1005[34]\b|\bconnectex\b", RegexOptions.IgnoreCase);
         private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        private readonly DateTime started = DateTime.UtcNow;
         private readonly string codexDirectory = Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
         private readonly string clashDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "mihomo-party", "logs");
-        private string database, coreFile;
-        private long lastId, offset;
-        private string partial = "";
+        private string database;
+        private long lastId;
         private string nodeScope, nodeFile, nodePartial = "";
         private string selectedNode;
         private long nodeOffset;
@@ -135,33 +130,31 @@ namespace OpenAIProxyMonitor
         private bool? previousNetwork;
         private bool previousClash;
 
-        public DateTime[] NewFaults(out bool canReadCodex)
-        {
-            var hits = new List<DateTime>();
-            canReadCodex = ReadCodex(hits);
-            ReadClash(hits);
-            return hits.ToArray();
-        }
-
         public void ReadNodeFaults(Reading reading)
         {
             var roster = reading.Roster;
-            selectedNode = roster.Selected;
+            selectedNode = roster == null ? null : roster.Selected;
             string path = Path.Combine(clashDirectory, "core-" + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".log");
-            bool seed = nodeScope != roster.Scope;
+            bool scopeChanged = roster != null && nodeScope != roster.Scope;
             try
             {
-                if (seed)
+                if (scopeChanged)
                 {
                     var config = Path.Combine(Directory.GetParent(clashDirectory).FullName, "work", "config.yaml");
-                    using (var stream = new FileStream(config, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                    using (var reader = new StreamReader(stream)) endpoints = NodeFault.ReadEndpoints(reader);
+                    try
+                    {
+                        using (var stream = new FileStream(config, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (var reader = new StreamReader(stream)) endpoints = NodeFault.ReadEndpoints(reader);
+                    }
+                    catch (IOException) { endpoints.Clear(); }
+                    catch (UnauthorizedAccessException) { endpoints.Clear(); }
                     nodeScope = roster.Scope;
                     nodeHistory.Clear();
                     nodeFile = null;
                 }
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 {
+                    bool seed = nodeFile == null;
                     if (nodeFile != path || nodeOffset > stream.Length)
                     {
                         nodeOffset = seed ? Math.Max(0, stream.Length - 4 * 1024 * 1024) : 0;
@@ -223,6 +216,7 @@ namespace OpenAIProxyMonitor
             var local = localHistory.Concat(forwarderHistory).OrderByDescending(f => f.At);
             reading.RecentLocalFault = local.FirstOrDefault();
             reading.RecentCodexFault = codexHistory.OrderByDescending(f => f.At).FirstOrDefault();
+            reading.RecentClashFault = nodeHistory.OrderByDescending(f => f.At).FirstOrDefault();
             reading.RecentClashNodeFault = nodeHistory.Where(f => f.Node != null && f.Node == selectedNode).OrderByDescending(f => f.At).FirstOrDefault();
             reading.CodexIncidents = codexHistory.OrderByDescending(f => f.At).Take(5).ToArray();
             reading.NetworkIncidents = nodeHistory.Concat(local).OrderByDescending(f => f.At).Take(5).ToArray();
@@ -312,7 +306,7 @@ namespace OpenAIProxyMonitor
             return title.Length <= 160 ? title : title.Substring(0, 159) + "…";
         }
 
-        private bool ReadCodex(List<DateTime> hits)
+        public bool ReadCodex()
         {
             IntPtr db = IntPtr.Zero, statement = IntPtr.Zero;
             try
@@ -341,7 +335,6 @@ namespace OpenAIProxyMonitor
                     if (incident == null) continue;
                     if (!codexHistory.Any(f => f.IsSameCodexFailure(incident)))
                         codexHistory.Add(incident);
-                    if (time >= started) hits.Add(time);
                 }
                 if (codexHistory.Count > 40) codexHistory.RemoveRange(0, codexHistory.Count - 40);
                 return code == 101;
@@ -355,43 +348,6 @@ namespace OpenAIProxyMonitor
                 if (statement != IntPtr.Zero) sqlite3_finalize(statement);
                 if (db != IntPtr.Zero) sqlite3_close(db);
             }
-        }
-
-        private void ReadClash(List<DateTime> hits)
-        {
-            var path = Path.Combine(clashDirectory, "core-" + DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".log");
-            try
-            {
-                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                {
-                    if (coreFile != path)
-                    {
-                        offset = coreFile == null ? stream.Length : 0;
-                        coreFile = path;
-                        partial = "";
-                    }
-                    if (offset > stream.Length) { offset = 0; partial = ""; }
-                    if (offset == stream.Length) return;
-                    const int limit = 256 * 1024;
-                    if (stream.Length - offset > limit) { offset = stream.Length - limit; partial = ""; }
-                    stream.Position = offset;
-                    byte[] bytes = new byte[(int)Math.Min(limit, stream.Length - offset)];
-                    var read = stream.Read(bytes, 0, bytes.Length);
-                    offset = stream.Position;
-                    string[] lines = (partial + Encoding.UTF8.GetString(bytes, 0, read)).Split('\n');
-                    partial = lines.Last();
-                    foreach (var line in lines.Take(lines.Length - 1))
-                    {
-                        if (!OpenAiText.IsMatch(line) || !Fault.IsMatch(line)) continue;
-                        var match = Regex.Match(line, @"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?");
-                        DateTime time;
-                        if (!DateTime.TryParse(match.Value, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out time)) time = DateTime.UtcNow;
-                        if (time >= started) hits.Add(time);
-                    }
-                }
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
         }
 
         private static byte[] Utf8(string text) { return Encoding.UTF8.GetBytes(text + "\0"); }
